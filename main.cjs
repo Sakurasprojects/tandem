@@ -91,7 +91,7 @@ app.whenReady().then(async () => {
     create:name=>project.create(name),
     copy: text => { if (typeof text==='string' && text.length<500000) clipboard.writeText(text); },
     // Only Tandem session codes are returned, so the page never sees other clipboard contents.
-    paste: () => { const t = clipboard.readText().trim(); return t.startsWith('tandem1.') && t.length<=90000 ? t : ''; },
+    paste: () => { const t = clipboard.readText().trim(); return /^tandem[12]\./.test(t) && t.length<=90000 ? t : ''; },
     saveCopy: async (name,value) => {
       if (typeof value !== 'string' || Buffer.byteLength(value)>limit*4) throw Error('The buffer is too large to export.');
       const r = await dialog.showSaveDialog(win,{defaultPath:path.basename(String(name)),title:'Save a copy'});

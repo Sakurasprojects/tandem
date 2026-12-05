@@ -10,16 +10,18 @@ Tandem is a portable Windows x64 code editor for two people. Run the same Tandem
 
 1. On the host computer, choose **Open folder** and open the project.
 2. Choose **Collaborate → Host a session** and select the files to share. Create an invite and send it to your friend in a private message.
-3. On the other computer, choose **Join a session**, paste the invite, and choose **Create reply**. Send the reply back.
-4. The host pastes the reply and chooses **Connect**. Both people can edit different files or type in the same file. Each person has their own undo history.
+3. Your friend copies the invite and chooses **Collaborate** (or **Join a session** and pastes it). Tandem connects by itself; no reply code is needed.
+4. Both people can edit different files or type in the same file. Each person has their own undo history.
 
 The host saves project files with **Ctrl+S** or saves all edits with **Ctrl+Shift+S**. To keep a separate file on either computer, choose **File actions (…) → Save a copy**. If the connection drops, open buffers remain available for copying. End the old session and exchange a new invite and reply to reconnect.
 
 ## Connections
 
-Tandem exchanges project data through an encrypted WebRTC data channel. It contacts Google's public STUN service to discover network addresses. The invite and reply contain connection information. Send them privately and keep both apps open.
+Tandem exchanges project data through an encrypted WebRTC data channel, directly between the two computers, across the internet or on the same network. To set up and re-establish that connection without swapping codes, both apps exchange small connection messages through the public [ntfy.sh](https://ntfy.sh) service on a random topic. Those messages are encrypted with AES-256-GCM using a key that only exists inside the invite, so send the invite privately.
 
-Direct connections can work on the same Wi-Fi or across the internet. Some networks require a relay. Enter your own TURN server and credentials under **Connection settings** on both computers before exchanging new codes. Relay credentials stay in memory for the current run.
+If the connection drops, Tandem reconnects automatically and merges edits made in the meantime. The same invite works for the whole session, even if your friend restarts Tandem.
+
+VPNs and strict networks often block direct connections. Tandem then tries a public relay over ports 80/443 (the shared Open Relay login, which is best-effort and may be unavailable). For a dependable relay, create a free TURN account (for example at metered.ca) and enter it under **Connection settings** on both computers. It is saved on that computer.
 
 ## Editing
 

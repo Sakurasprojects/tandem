@@ -2,7 +2,8 @@ import {createElement,Files,Search,Users,Keyboard,FolderOpen,FilePlus,RefreshCw,
 import {BufferDoc,language} from './buffer';
 import {settingsPanel} from './mcp-settings';
 import {initIsrael} from './israel';
-import {Link,base64,bytes,codeType} from './link';
+import {Link,base64,bytes} from './link';
+import {Signal,newInvite,isInvite} from './signal';
 import {Settings2, Plug, Terminal, SquareCode, Sparkles, Monitor} from 'lucide';
 const api=window.tandem, $=id=>document.getElementById(id);
 const icons={'files':Files,'search':Search,'users':Users,'keyboard':Keyboard,'folder-open':FolderOpen,'file-plus':FilePlus,'refresh-cw':RefreshCw,'save':Save,'ellipsis':Ellipsis,'x':X,'folder':Folder,'right':ChevronRight,'down':ChevronDown,'arrow':ArrowUpRight,'welcome':PanelsTopLeft,'copy':Copy,'link':Link2,'unplug':Unplug,'file':FileCode2,'check':Check,'plus':Plus,'back':ArrowLeft};
@@ -24,6 +25,7 @@ function close(){dialog.close();}
 bind('closeDialog',close);
 dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}});
 function modal(title,symbol,content){
+  dialog.dataset.room='';
   $('dialogTitle').textContent=title;$('dialogIcon').innerHTML='<div class="dialogStamp">'+icon(symbol)+'</div>';
   $('dialogBody').innerHTML=content+'<div role="alert" class="error" id="err"></div>';
   if(!dialog.open)dialog.showModal();
@@ -40,7 +42,7 @@ function live(){return room?.phase==='live';}
 function status(){
   const anyDirty=[...local.docs.values()].some(d=>d.dirty) || (!!guestSpace && [...guestSpace.docs.values()].some(d=>d.dirty));
   api.status(anyDirty,!!room).catch(()=>{});
-  const label=live()?'Live with '+(room.peer||'friend'):room?.phase==='offline'?'Session disconnected':room?'Session pending':'Local workspace';
+  const label=live()?'Live with '+(room.peer||'friend'):room?.phase==='offline'?'Session ended':room?.phase==='reconnecting'?(room.everLive?'Reconnecting to '+(room.peer||'friend')+'…':'Connecting…'):room?.phase==='connecting'?'Connecting…':room?'Waiting for your friend':'Local workspace';
   $('connection').innerHTML='<b class="dot '+(live()?'live':room?'waiting':'')+'"></b>'+esc(label);
   $('sessionBtn').querySelector('span').textContent=live()?'Live session':room?'Session details':'Collaborate';
   peerInfo();
@@ -189,17 +191,21 @@ function fileActions(){
   bind('copyFile',async()=>{if(await api.saveCopy(space.active,space.docs.get(space.active).text.toString())){close();toast('Saved a copy.');}});
   if($('allFiles'))bind('allFiles',async()=>{await saveAll();close();});
 }
+// ---- Sessions: one invite code, encrypted signalling, automatic reconnect ----
+try{relaySettings=JSON.parse(localStorage.getItem('turn-relay')||'null');}catch{relaySettings=null;}
 function relayForm(){
-  return '<details><summary>Connection settings</summary><p>Tandem uses Google STUN to find a direct route. If your networks block direct connections, enter a TURN relay on both computers.</p>'+
-    field('TURN server','turnUrl',relaySettings?.urls||'','turns:relay.example.com:5349')+
+  return '<details><summary>Connection settings (VPN / strict networks)</summary><p>Tandem tries a direct connection first, then a public relay on port 443 that works through most VPNs. For a dependable relay, create a free TURN account (for example at metered.ca) and enter it here on both computers. It is saved on this computer.</p>'+
+    field('TURN server','turnUrl',relaySettings?.urls||'','turns:yourname.metered.live:443?transport=tcp')+
     field('Relay username','turnUser',relaySettings?.username||'')+
-    '<label class="fields"><span>Relay password</span><input id="turnPass" type="password" autocomplete="off"></label></details>';
+    '<label class="fields"><span>Relay password</span><input id="turnPass" type="password" autocomplete="off" placeholder="'+(relaySettings?.credential?'Saved':'')+'"></label></details>';
 }
 function readRelay(){
+  if(!$('turnUrl'))return;
   const url=$('turnUrl').value.trim();
-  if(!url){relaySettings=null;return;}
+  if(!url){relaySettings=null;localStorage.removeItem('turn-relay');return;}
   if(!/^turns?:[a-z0-9.\-[\]:]+(?:\?transport=(?:udp|tcp))?$/i.test(url))throw Error('Use a TURN URL beginning with turn: or turns:.');
   relaySettings={urls:url,username:$('turnUser').value,credential:$('turnPass').value||relaySettings?.credential||''};
+  localStorage.setItem('turn-relay',JSON.stringify(relaySettings));
 }
 function shareDialog(){
   const selected=new Set(local.active?[local.active]:[]);
@@ -215,57 +221,129 @@ function shareDialog(){
   bind('invite',()=>waitButton('invite','Creating invite…',()=>{readRelay();return startHost(selected);}));
 }
 function joinDialog(prefill=''){
-  modal('Join a session','link','<p>Paste the invite your friend sent you. Tandem copies your reply automatically — just paste it back to them.</p>'+field('Your name','yourName',localStorage.getItem('display-name')||'Guest')+area('Invite code','inviteInput')+relayForm()+actions(btn('reply','Create reply',true)));
-  bind('reply',()=>waitButton('reply','Creating reply…',async()=>{
-    readRelay();const input=$('inviteInput').value;
-    const r=createRoom('guest',new Set());
-    try{r.code=await r.link.answer(input);if(room!==r)return;
-      await api.copy(r.code);toast('Reply copied to your clipboard. Paste it back to your friend.');
-      if(r.phase!=='live'){r.phase='waiting';status();if(dialog.open)roomDialog();}}
-    catch(e){if(room===r)leave(false);throw e;}
-  }));
-  if(prefill){$('inviteInput').value=prefill;lastClip=prefill;$('reply').click();}
+  modal('Join a session','link','<p>Paste the invite your friend sent you. No reply code needed — Tandem connects by itself.</p>'+field('Your name','yourName',localStorage.getItem('display-name')||'Guest')+area('Invite code','inviteInput')+relayForm()+actions(btn('joinNow','Join',true)));
+  bind('joinNow',()=>waitButton('joinNow','Joining…',()=>{readRelay();return startGuest($('inviteInput').value.trim());}));
+  if(prefill){$('inviteInput').value=prefill;lastClip=prefill;$('joinNow').click();}
 }
 async function startHost(selected){
-  const r=createRoom('host',selected);
-  try{r.code=await r.link.offer();if(room!==r)return;r.phase='waiting';status();
-    await api.copy(r.code);toast('Invite copied. Paste it to your friend, then copy their reply — Tandem connects by itself.');
-    if(dialog.open)roomDialog();}
-  catch(e){if(room===r)leave(false);throw e;}
+  const invite=newInvite(),r=createRoom('host',selected,invite);
+  try{await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
+  if(room!==r)return;r.phase='waiting';status();
+  await api.copy(invite);lastClip=invite;
+  toast('Invite copied. Paste it to your friend — Tandem connects as soon as they open it.');
+  roomDialog();
+}
+async function startGuest(invite){
+  if(!isInvite(invite))throw Error('Paste a Tandem invite code.');
+  const r=createRoom('guest',new Set(),invite);
+  try{await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
+  if(room!==r)return;r.phase='connecting';status();roomDialog();
+  scheduleRetry(r,0);
 }
 async function collaborate(){
   if(room)return roomDialog();
   const clip=await api.paste().catch(()=>'');
-  if(clip && clip!==lastClip && await codeType(clip)==='offer')return joinDialog(clip);
-  modal('Collaborate','users','<p>Share your whole project in one click. Your friend copies the invite and presses Collaborate — Tandem handles the rest through the clipboard.</p>'+
+  if(clip && clip!==lastClip && isInvite(clip))return joinDialog(clip);
+  modal('Collaborate','users','<p>Share your whole project in one click. Send your friend the invite — they copy it and press Collaborate, and you’re connected. If the connection drops, Tandem reconnects by itself.</p>'+
     field('Your name','yourName',localStorage.getItem('display-name')||(local.name?'Host':'Guest'))+
     actions(btn('join','Join a session'),...(local.name?[btn('pick','Choose files…')]:[]),btn('host',local.name?'Share whole project':'Open folder to share',true)));
   bind('join',()=>joinDialog());
   if($('pick'))bind('pick',shareDialog);
   bind('host',()=>waitButton('host','Creating invite…',async()=>{if(!local.name){await choose();if(!local.name)return;collaborate();return;}await startHost(new Set(local.files));}));
 }
-function createRoom(role,shared){
+function createRoom(role,shared,invite){
   if(room)throw Error('End the current session first.');
-  const name=($('yourName').value.trim() || (role==='host'?'Host':'Guest')).slice(0,32);localStorage.setItem('display-name',name);
-  const r={role,shared,subscribed:new Set(),name,phase:'starting',peer:'',code:'',errors:0};
-  r.link=new Link({
-    connected:()=>{if(room!==r)return;r.phase='live';r.link.send({kind:'hello',name});
-      if(role==='host')r.link.send({kind:'manifest',project:local.name,files:[...shared],active:local.active});
-      for(const doc of local.docs.values())doc.user(name,false);
-      close();status();sendFocus();toast('Live session connected.');},
-    received:packet=>{if(room===r)packetIn(r,packet).catch(e=>{if(room===r)r.link.fail(message(e));});},
-    ended:reason=>{if(room!==r)return;r.phase='offline';r.reason=reason;
-      for(const doc of space.docs.values())doc.clearPeer();
-      for(const p of pending.values())p.reject(Error(reason));pending.clear();
-      r.peerFocus=null;r.pointer=null;drawPointer();peerInfo();paintTabs();paintTree();
-      status();toast(reason);if(dialog.open)roomDialog();}
-  },relaySettings);
+  const name=(($('yourName')?.value||'').trim() || localStorage.getItem('display-name') || (role==='host'?'Host':'Guest')).slice(0,32);localStorage.setItem('display-name',name);
+  const r={role,shared,subscribed:new Set(),name,phase:'starting',peer:'',code:invite,attempt:null,link:null,everLive:false,early:new Map(),fails:0};
+  r.signal=new Signal(invite,m=>room===r?signalIn(r,m):undefined);
   room=r;status();return r;
+}
+function newLink(r,attempt){
+  r.link?.close();r.attempt=attempt;
+  const link=new Link({
+    candidate:c=>r.signal.send({t:'ice',a:attempt,c}).catch(()=>{}),
+    connected:()=>{if(room===r && r.link===link)onLive(r);},
+    received:packet=>{if(room===r && r.link===link)packetIn(r,packet).catch(e=>{if(room===r)link.fail(message(e));});},
+    ended:()=>{if(room===r && r.link===link)onDrop(r);}
+  },relaySettings);
+  r.link=link;
+  for(const c of r.early.get(attempt)||[])link.addIce(c);
+  r.early.clear();
+  return link;
+}
+async function signalIn(r,m){
+  if(m.t==='bye'){endedByPeer(r);return;}
+  if(r.role==='host'){
+    if(m.t==='join'){
+      r.peer=String(m.name||r.peer||'Friend').slice(0,32);
+      if(r.phase==='live'){r.link?.close();onDrop(r,true);}
+      const a=crypto.randomUUID(),link=newLink(r,a);
+      try{const sdp=await link.offer();if(r.link===link)await r.signal.send({t:'offer',a,sdp});}catch{}
+      status();return;
+    }
+    if(m.t==='answer' && m.a===r.attempt){await r.link.accept(m.sdp).catch(()=>{});return;}
+    if(m.t==='ice' && m.a===r.attempt){await r.link.addIce(m.c);return;}
+  }else{
+    if(m.t==='offer' && typeof m.a==='string' && m.a!==r.attempt){
+      if(r.phase==='live'){r.link?.close();onDrop(r,true);}
+      const link=newLink(r,m.a);scheduleRetry(r,40000);
+      try{const sdp=await link.answer(m.sdp);if(r.link===link)await r.signal.send({t:'answer',a:m.a,sdp});}catch{}
+      return;
+    }
+    if(m.t==='ice' && typeof m.a==='string'){
+      if(m.a===r.attempt)await r.link?.addIce(m.c);
+      else{const list=r.early.get(m.a)||[];if(list.length<60)list.push(m.c);r.early.set(m.a,list);}
+    }
+  }
+}
+// The guest drives retries; the host answers each join with a fresh connection attempt.
+function scheduleRetry(r,ms){
+  clearTimeout(r.retry);
+  if(r.role!=='guest')return;
+  r.retry=setTimeout(()=>{
+    if(room!==r || r.phase==='live' || r.phase==='offline')return;
+    if(!r.link || r.link.closed)r.signal.send({t:'join',name:r.name}).catch(()=>{});
+    scheduleRetry(r,40000);
+  },ms);
+}
+function onLive(r){
+  const resumed=r.everLive;r.everLive=true;r.phase='live';r.fails=0;clearTimeout(r.retry);
+  r.link.send({kind:'hello',name:r.name});
+  if(r.role==='host')r.link.send({kind:'manifest',project:local.name,files:[...r.shared],active:local.active});
+  const docs=(r.role==='guest'?guestSpace?.docs:local.docs)||new Map();
+  for(const doc of docs.values())doc.user(r.name,r.role==='guest');
+  // Merge edits either side made while disconnected; Yjs updates are idempotent.
+  if(resumed && r.role==='guest')for(const [path,doc] of docs)r.link.send({kind:'resync',path,data:base64(doc.snapshot())});
+  if(dialog.open && dialog.dataset.room==='1')close();
+  status();sendFocus();toast(resumed?'Reconnected — edits are synced.':'Live session connected.');
+}
+function onDrop(r,quiet=false){
+  if(room!==r || r.phase==='offline')return;
+  const wasLive=r.phase==='live';
+  r.phase='reconnecting';
+  for(const doc of [...local.docs.values(),...(guestSpace?.docs.values()||[])])doc.clearPeer();
+  for(const p of pending.values())p.reject(Error('Reconnecting to your friend…'));pending.clear();
+  r.peerFocus=null;r.pointer=null;drawPointer();paintTabs();paintTree();status();
+  if(wasLive && !quiet)toast('Connection dropped. Reconnecting automatically — keep editing.');
+  if(!wasLive && ++r.fails===2)toast('Still connecting… If one of you uses a VPN, it may block direct connections. Tandem keeps trying through a relay; you can add your own under Connection settings.');
+  if(dialog.open && dialog.dataset.room==='1')roomDialog();
+  if(!quiet)scheduleRetry(r,wasLive?800:3000);
+}
+function endedByPeer(r){
+  if(room!==r)return;
+  r.phase='offline';r.reason=(r.peer||'Your friend')+' ended the session.';
+  clearTimeout(r.retry);r.link?.close();r.signal.close();
+  for(const doc of [...local.docs.values(),...(guestSpace?.docs.values()||[])])doc.clearPeer();
+  for(const p of pending.values())p.reject(Error(r.reason));pending.clear();
+  r.peerFocus=null;r.pointer=null;drawPointer();paintTabs();paintTree();
+  status();toast(r.reason);if(dialog.open)roomDialog();
 }
 async function packetIn(r,m){
   if(!m || typeof m!=='object')return;
+  if(m.kind==='bye'){endedByPeer(r);return;}
   if(m.kind==='hello'){r.peer=String(m.name||'Friend').slice(0,32);status();return;}
-  if(m.kind==='manifest' && r.role==='guest' && !guestSpace){
+  if(m.kind==='manifest' && r.role==='guest'){
+    if(guestSpace)return; // Reconnected: keep the open workspace and its tabs.
     if(!Array.isArray(m.files) || m.files.length>10000 || !m.files.length || m.files.some(p=>typeof p!=='string'||p.length>2000||!p||p.split('/').length>180))throw Error('Invalid shared file list.');
     dropView();r.shared=new Set(m.files);guestSpace=makeSpace(String(m.project||'Shared project').slice(0,150),[...r.shared]);space=guestSpace;
     redraw();guarded(()=>openFile(r.shared.has(m.active)?m.active:m.files[0]))();return;
@@ -274,6 +352,18 @@ async function packetIn(r,m){
   if(m.kind==='pointer'){r.pointer=m;r.pointerAt=Date.now();drawPointer();return;}
   if(typeof m.path!=='string' || !r.shared.has(m.path))return;
   const path=m.path;
+  if(m.kind==='resync' && typeof m.data==='string'){
+    if(r.role==='host'){
+      const doc=await loadDoc(local,path);if(room!==r || !live())return;
+      doc.apply(bytes(m.data));r.subscribed.add(path);
+      r.link.send({kind:'resync',path,data:base64(doc.snapshot()),saved:doc.saved});doc.user(r.name,false);
+    }else{
+      const doc=guestSpace?.docs.get(path);if(!doc)return;
+      doc.apply(bytes(m.data));r.subscribed.add(path);
+      if(typeof m.saved==='string'){doc.saved=m.saved;doc.dirty=doc.text.toString()!==m.saved;paintTabs();status();}
+    }
+    return;
+  }
   if(m.kind==='open' && r.role==='host'){
     try{const doc=await loadDoc(local,path);
       if(room!==r || !live())return;
@@ -295,27 +385,36 @@ async function packetIn(r,m){
 }
 function roomDialog(){
   const r=room;if(!r)return collaborate();
-  const exitLabel=r.phase==='live'?(r.role==='host'?'End session':'Leave session'):'Close session';
+  const exitLabel=r.phase==='offline'?'Close session':r.role==='host'?'End session':'Leave session';
+  const inviteBox=()=>area('Invite code','outCode',true)+'<button class="textBtn" id="copyCode">'+icon('copy')+'Copy invite</button>';
   if(r.phase==='live'){
-    modal('Live session','users','<p>Editing '+esc(space.name||'the project')+' together. The host saves edits to disk.</p><div class="pills"><span class="pill">'+esc(r.name)+' (you)</span><span class="pill peer">'+esc(r.peer||'Friend')+'</span></div><div class="note">'+r.shared.size+' shared file'+(r.shared.size===1?'':'s')+'</div>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));
+    modal('Live session','users','<p>Editing '+esc(space.name||'the project')+' together. The host saves edits to disk.</p><div class="pills"><span class="pill">'+esc(r.name)+' (you)</span><span class="pill peer">'+esc(r.peer||'Friend')+'</span></div><div class="note">'+r.shared.size+' shared file'+(r.shared.size===1?'':'s')+'. If the connection drops, Tandem reconnects by itself.</div>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));
     bind('doneRoom',close);
   }else if(r.phase==='offline'){
-    modal('Session disconnected','unplug','<p>'+esc(r.reason||'The connection has closed.')+'</p><p>'+(r.role==='guest'?'Open buffers are still available. Use File actions → Save a copy to keep your work.':'Your project and edits are still open. Close this session to create another invite.')+'</p>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));bind('doneRoom',close);
-  }else if(r.code){
-    const host=r.role==='host';
-    modal(host?'Invite your friend':'Send your reply','link','<p>'+(host?'The invite is already on your clipboard — paste it to your friend. When they send a reply, just copy it: Tandem connects automatically.':'Your reply is on your clipboard — paste it back to the host. Keep Tandem open while they connect.')+'</p>'+
-      area(host?'Your invite code':'Your reply code','outCode',true)+'<button class="textBtn" id="copyCode">'+icon('copy')+'Copy '+(host?'invite':'reply')+'</button>'+
-      (host?'<div class="line"></div>'+area('Friend’s reply code','replyInput'):'')+actions(btn('endRoom','Cancel session'),...(host?[btn('connect','Connect',true)]:[])));
-    $('outCode').value=r.code;bind('copyCode',async()=>{await api.copy(r.code);$('copyCode').innerHTML=icon('check')+'Copied';});
-    if(host){$('connect').disabled=r.phase==='connecting';if(r.phase==='connecting')$('connect').textContent='Connecting…';bind('connect',async()=>{await r.link.accept($('replyInput').value);if(room===r && r.phase!=='live'){r.phase='connecting';$('connect').disabled=true;$('connect').textContent='Connecting…';}});}
-  }else modal('Preparing session','link','<p>Gathering connection details…</p>'+actions(btn('endRoom','Cancel session')));
+    modal('Session ended','unplug','<p>'+esc(r.reason||'The session has ended.')+'</p><p>'+(r.role==='guest'?'Open buffers are still available. Use File actions → Save a copy to keep your work.':'Your project and edits are still open.')+'</p>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));bind('doneRoom',close);
+  }else{
+    const host=r.role==='host',again=r.everLive;
+    const title=host&&!again&&r.phase==='waiting'?'Invite your friend':again?'Reconnecting…':'Connecting…';
+    const text=host&&!again&&r.phase==='waiting'?'The invite is on your clipboard. Paste it to your friend — Tandem connects as soon as they open it. The same invite keeps working for this whole session, even if they restart Tandem.':
+      again?'The connection dropped. Tandem is reconnecting automatically and will merge any edits made in the meantime. Keep editing.':
+      host?'Your friend opened the invite. Connecting…':'Reaching '+esc(r.peer||'the host')+'… This can take a few seconds on a VPN.';
+    modal(title,'link','<p>'+text+'</p>'+(host?inviteBox():'')+relayForm()+actions(btn('endRoom',again?exitLabel:'Cancel session'),btn('retryNow','Save settings & retry'),btn('doneRoom','Back to editor',true)));
+    if(host){$('outCode').value=r.code;bind('copyCode',async()=>{await api.copy(r.code);lastClip=r.code;$('copyCode').innerHTML=icon('check')+'Copied';});}
+    bind('doneRoom',close);
+    bind('retryNow',()=>{readRelay();if(r.role==='guest'){r.link?.close();r.link=null;scheduleRetry(r,0);}toast('Relay saved. Retrying…');});
+  }
+  dialog.dataset.room='1';
   bind('endRoom',async()=>{
     if((r.phase==='live' || (r.role==='guest' && guestSpace)) && !await api.confirm(exitLabel+'?',r.role==='guest'?'This closes shared buffers. Save a copy first if you need your own files.':'Your friend will be disconnected. Your local edits stay open.',exitLabel))return;
     leave();close();
   });
 }
 function leave(draw=true){
-  const r=room;if(!r)return;room=null;r.link.close();drawPointer();peerInfo();
+  const r=room;if(!r)return;room=null;clearTimeout(r.retry);
+  r.link?.send({kind:'bye'});
+  if(r.phase!=='offline')r.signal.send({t:'bye'}).catch(()=>{}).finally(()=>r.signal.close());else r.signal.close();
+  setTimeout(()=>r.link?.close(),300);
+  r.pointer=null;drawPointer();peerInfo();
   for(const req of pending.values())req.reject(Error('Session ended.'));pending.clear();
   if(guestSpace){dropView();reset(guestSpace);guestSpace=null;space=local;}
   for(const doc of local.docs.values()){doc.clearPeer();doc.user('You',false);}
@@ -373,17 +472,10 @@ window.addEventListener('resize',drawPointer);
 // Clipboard handoff: the host connects as soon as a reply is copied; anyone can join by copying an invite.
 async function checkClipboard(){
   const clip=await api.paste().catch(()=>'');
-  if(!clip || clip===lastClip)return;
-  const r=room;
-  if(r?.role==='host' && r.phase==='waiting' && clip!==r.code){
-    if(await codeType(clip)!=='answer')return;
-    lastClip=clip;
-    try{await r.link.accept(clip);if(room===r && r.phase!=='live'){r.phase='connecting';status();toast('Reply found on your clipboard. Connecting…');if(dialog.open)roomDialog();}}
-    catch(e){toast(message(e));}
-  }else if(!r && !dialog.open && await codeType(clip)==='offer'){lastClip=clip;joinDialog();$('inviteInput').value=clip;toast('Invite found on your clipboard. Press Create reply to join.');}
+  if(!clip || clip===lastClip || room || dialog.open || !isInvite(clip))return;
+  lastClip=clip;joinDialog();$('inviteInput').value=clip;toast('Invite found on your clipboard. Press Join.');
 }
 window.addEventListener('focus',()=>checkClipboard());
-setInterval(()=>{if(room?.role==='host' && room.phase==='waiting')checkClipboard();},1000);
 bind('explorerBtn',()=>{$('sidebar').hidden=!$('sidebar').hidden;$('explorerBtn').classList.toggle('selected',!$('sidebar').hidden);});
 bind('quickBtn',quick);bind('sessionBtn',collaborate);bind('peopleBtn',collaborate);
 bind('settingsBtn',settingsPanel({api,modal,icon,esc,message,$}));
