@@ -1,0 +1,67 @@
+{
+  "name": "tandem-workspace",
+  "productName": "Tandem",
+  "version": "1.1.0",
+  "description": "A desktop code editor for two people.",
+  "author": "Tandem",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "bundle": "node mcp/build.cjs && esbuild src/editor.js --bundle --minify --outfile=ui/editor.js --platform=browser --target=chrome130 --legal-comments=eof",
+    "start": "npm run bundle && electron .",
+    "package": "npm run bundle && electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "studio.tandem.workspace",
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "project.cjs",
+      "ui/**",
+      "build/icon.ico",
+      "build/TandemMcp.exe",
+      "build/mcp-service.cjs"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": "portable",
+      "artifactName": "Tandem.exe"
+    },
+    "portable": {
+      "requestExecutionLevel": "user"
+    }
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-cpp": "^6.0.3",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-java": "^6.0.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@fontsource/dm-sans": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "codemirror": "^6.0.2",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "jsonc-parser": "^3.3.1",
+    "lucide": "^1.88.0",
+    "playwright-core": "^1.65.2",
+    "smol-toml": "^1.9.1",
+    "y-codemirror.next": "^0.3.6",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
+  }
+}

@@ -1,0 +1,60 @@
+const {_electron:electron}=require('playwright-core');
+const path=require('node:path');
+const fs=require('node:fs/promises');
+const assert=require('node:assert/strict');
+const qa=path.resolve('..','qa-'+Date.now());
+const exe=process.argv[2]?path.resolve(process.argv[2]):require('electron');
+const running=[],logs=[];
+async function launch(name){
+  const app=await electron.launch({executablePath:exe,args:[...(process.argv[2]?[]:['.']),'--user-data-dir='+path.join(qa,name)], timeout:50000});
+  running.push(app);const page=await app.firstWindow();page.setDefaultTimeout(16000);
+  page.on('pageerror',e=>logs.push(name+' '+e.message));
+  page.on('console',m=>{if(m.type()==='error')console.log('renderer:',m.text().slice(0,200));});
+  await page.locator('#homeOpen').waitFor();
+  await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});dialog.showMessageBoxSync=()=>1;});
+  return {app,page};
+}
+const value=p=>p.locator('.cm-content').evaluate(el=>el.cmTile.root.view.state.doc.toString());
+async function until(fn,label){const end=Date.now()+18000;while(Date.now()<end){if(await fn())return;await new Promise(r=>setTimeout(r,150));}throw Error(label);}
+(async()=>{
+  await fs.mkdir(path.join(qa,'project','src'),{recursive:true});
+  await fs.writeFile(path.join(qa,'project','src','main.js'),'const hello = "Tandem";\r\n');
+  await fs.writeFile(path.join(qa,'project','README.md'),'# Pair workspace\n');
+  await fs.writeFile(path.join(qa,'project','private.txt'),'local only');
+  const {app:hostApp,page:h}=await launch('host');
+  await h.screenshot({path:path.join(qa,'welcome.png')});
+  await hostApp.evaluate(({dialog},folder)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});},path.join(qa,'project'));
+  await h.locator('#homeOpen').click();await h.locator('.treeRow[title="src"]').click();await h.locator('.treeRow[title="src/main.js"]').click();
+  assert.match(await value(h),/const hello/);
+  await h.locator('#newBtn').click();await h.locator('#newName').fill('src/notes.md');await h.locator('#createFile').click();
+  await h.locator('.cm-content').pressSequentially('Codesign');await h.keyboard.press('Control+s');
+  await until(async()=>await fs.readFile(path.join(qa,'project','src','notes.md'),'utf8')==='Codesign','new file was not saved');
+  await h.keyboard.press('Control+p');await h.locator('#query').fill('main.js');await h.locator('#query').press('Enter');
+  await h.locator('#sessionBtn').click();await h.locator('#host').click();
+  await h.locator('#yourName').fill('Morgan');
+  await h.locator('#shareList label').filter({hasText:'README.md'}).locator('input').check();
+  await h.locator('#invite').click();const offer=await h.locator('#outCode').inputValue();
+  const {page:g}=await launch('guest');await g.locator('#homeJoin').click();
+  await g.locator('#yourName').fill('Sam');await g.locator('#inviteInput').fill(offer);await g.locator('#reply').click();
+  const answer=await g.locator('#outCode').inputValue();await h.locator('#replyInput').fill(answer);await h.locator('#connect').click();
+  await until(async()=> (await g.locator('#connection').innerText()).includes('Morgan') && (await h.locator('#connection').innerText()).includes('Sam'),'pair failed to connect');
+  await g.locator('.cm-content').waitFor();assert.equal(await value(g),await value(h));assert.equal(await g.locator('.treeRow[title="private.txt"]').count(),0);
+  await h.locator('.cm-content').press('Control+Home');await g.locator('.cm-content').press('Control+End');
+  await Promise.all([h.keyboard.insertText('// host\n'),g.keyboard.insertText('// guest\n')]);
+  await until(async()=>{const a=await value(h),b=await value(g);return a===b && a.includes('// host') && a.includes('// guest');},'concurrent edits did not converge');
+  await h.keyboard.press('Control+s');await until(async()=>{const a=await fs.readFile(path.join(qa,'project','src','main.js'),'utf8');return a.includes('// host\r\n') && a.includes('// guest');},'collaborative buffer did not save with CRLF');
+  await g.locator('.treeRow[title="README.md"]').click();
+  await until(async()=>(await g.locator('#crumb').innerText()).endsWith('README.md'),'guest did not open second file');
+  await g.locator('.cm-content').press('Control+End');await g.keyboard.insertText('Guest update');
+  await h.locator('.treeRow[title="README.md"]').click();
+  await until(async()=>(await value(h)).includes('Guest update'),'background shared document did not sync');
+  await g.locator('.cm-content').press('Control+z');await until(async()=>!(await value(h)).includes('Guest update'),'guest undo did not sync');
+  await h.locator('.treeRow[title="src/main.js"]').click();
+  await h.screenshot({path:path.join(qa,'editor.png')});
+  await h.locator('#sessionBtn').click();await h.locator('#endRoom').click();
+  await until(async()=>(await g.locator('#connection').innerText()).includes('disconnected'),'disconnect state missing');
+  assert.match(await value(g),/Pair workspace/);
+  assert.deepEqual(logs,[]);
+  console.log('PASS: native file selection flow, create, quick open, two-process WebRTC handshake, file scope, simultaneous edits, save, CRLF, multiple files, undo, disconnect. '+qa);
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const a of running.reverse())await a.close().catch(()=>{});});
+
