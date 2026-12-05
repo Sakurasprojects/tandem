@@ -12,7 +12,17 @@ const toolList=[
   {name:'list_open_files',description:'List open tabs in the current Tandem workspace, including the active file and unsaved state.',inputSchema:schema({},[]),annotations:{readOnlyHint:true}},
   {name:'read_open_file',description:'Read the current text and revision of an open tab, including unsaved edits from collaborators.',inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:true}},
   {name:'replace_text',description:'Replace one exact, unique piece of text in an open tab. Supply the revision from read_open_file. Empty oldText is allowed for an empty document. Edits are undoable and the user saves the file.',
-    inputSchema:schema({path:text,revision:text,oldText:text,newText:text},['path','revision','oldText','newText']),annotations:{readOnlyHint:false,openWorldHint:false}}
+    inputSchema:schema({path:text,revision:text,oldText:text,newText:text},['path','revision','oldText','newText']),annotations:{readOnlyHint:false,openWorldHint:false}},
+  {name:'list_project_files',description:'List text files in the open Tandem project (or the shared files in a live session). Optional query filters by a case-insensitive substring of the path. Returns at most 2000 paths.',
+    inputSchema:schema({query:text},[]),annotations:{readOnlyHint:true}},
+  {name:'open_file',description:'Open a project file as a tab in Tandem so it can be read and edited. Returns its text and revision.',
+    inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:false,openWorldHint:false}},
+  {name:'create_file',description:'Create a new text file in the open project (folders in the path must already exist), open it as a tab, and optionally fill it with text. Not available to a session guest.',
+    inputSchema:schema({path:text,text},['path']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'write_file',description:'Replace the entire text of an open tab. Supply the revision from read_open_file or open_file. Undoable; the change stays unsaved until save_file or the user saves.',
+    inputSchema:schema({path:text,revision:text,text},['path','revision','text']),annotations:{readOnlyHint:false,openWorldHint:false}},
+  {name:'save_file',description:'Save an open tab to disk. Only the project host can save; a session guest cannot.',
+    inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:false,openWorldHint:false}}
 ];
 const keygen=()=>crypto.randomBytes(32).toString('hex');
 class McpService{
@@ -85,6 +95,23 @@ class McpService{
       }
     });
   }
+  // A new Tandem build can ship a new bridge (its file name carries a content hash).
+  // Point every enabled client at the current bridge; clients pick it up on their next start.
+  refresh(){
+    return this.exclusive(async()=>{
+      await this.start();
+      const helper=await this.helper();let changed=false;
+      for(const id of ids){
+        const r=this.records[id];
+        if(!r?.enabled || r.helper===helper)continue;
+        try{await change(r,this.pipeName,false);}catch{}
+        const next={...r,helper};
+        try{await change(next,this.pipeName,true);this.records[id]=next;changed=true;}catch{}
+      }
+      if(changed)await this.persist();
+      return changed;
+    });
+  }
   authenticate(socket){
     socket.on('error',()=>{});socket.setTimeout(5000,()=>socket.destroy());
     let partial='';
@@ -103,7 +130,7 @@ class McpService{
     socket.on('data',header);
   }
   async attach(socket,id){
-    const server=new Server({name:'tandem-editor',version:'1.1.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Read the tab before editing it. The user saves the buffer.'});
+    const server=new Server({name:'tandem-editor',version:'1.4.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Find files with list_project_files, open them with open_file, and read a tab before editing it. Prefer replace_text for small edits and write_file for full rewrites. Edits stay unsaved until save_file or the user saves.'});
     const client={id,initialized:false};this.connections.set(socket,client);
     server.oninitialized=()=>{client.initialized=true;this.onStatus();};
     server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:toolList}));
@@ -111,7 +138,7 @@ class McpService{
       try{
         if(!this.records[id]?.enabled || socket.destroyed)throw Error('Connection disabled.');
         const tool=toolList.find(t=>t.name===req.params.name),args=req.params.arguments||{};
-        if(!tool || !tool.inputSchema.required.every(k=>typeof args[k]==='string') || Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)))throw Error('Invalid Tandem tool or arguments.');
+        if(!tool || !tool.inputSchema.required.every(k=>typeof args[k]==='string') || Object.entries(args).some(([k,v])=>!Object.hasOwn(tool.inputSchema.properties,k)||typeof v!=='string'))throw Error('Invalid Tandem tool or arguments.');
         const value=await this.callEditor(id,tool.name,args);
         return {content:[{type:'text',text:JSON.stringify(value)}]};
       }catch(e){return {isError:true,content:[{type:'text',text:e.message}]};}

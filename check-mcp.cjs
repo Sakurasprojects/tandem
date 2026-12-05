@@ -54,7 +54,7 @@ async function until(fn,why){for(let i=0;i<120;i++){if(await fn())return;await d
     await page.locator('.cm-content').press('Control+End');await page.keyboard.insertText('// unsaved');
     const connected={};for(const [id,cfg] of Object.entries(configs)){
       connected[id]=await dial(cfg);
-      assert.equal((await connected[id].listTools()).tools.length,3);
+      assert.equal((await connected[id].listTools()).tools.length,8);
       assert.match((await tool(connected[id],'read_open_file',{path:'app.js'})).text,/unsaved/);
     }
     const c=connected.codex;

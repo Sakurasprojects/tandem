@@ -481,11 +481,54 @@ window.addEventListener('focus',()=>checkClipboard());
 bind('explorerBtn',()=>{$('sidebar').hidden=!$('sidebar').hidden;$('explorerBtn').classList.toggle('selected',!$('sidebar').hidden);});
 bind('quickBtn',quick);bind('sessionBtn',collaborate);bind('peopleBtn',collaborate);
 bind('settingsBtn',settingsPanel({api,modal,icon,esc,message,$}));
-function mcpTool(client,tool,args){
+const clientNames={codex:'Codex',opencode:'OpenCode',claude:'Claude Code',desktop:'Claude Desktop'};
+const revisionOf=doc=>doc.bufferId+'-'+doc.editCount;
+function checkText(value){if(value.includes('\0') || new TextEncoder().encode(value).length>2*1024*1024)throw Error('The result must be a UTF-8 text file of 2 MB or smaller.');}
+function setAll(doc,value){
+  doc.undo.stopCapturing();
+  doc.doc.transact(()=>{if(doc.text.length)doc.text.delete(0,doc.text.length);if(value.length)doc.text.insert(0,value);},'mcp');
+  doc.undo.stopCapturing();
+}
+async function mcpTool(client,tool,args){
+  const who=clientNames[client]||'An AI client';
+  if(typeof args.path==='string')args.path=args.path.replace(/\\/g,'/').replace(/^\.\//,'');
   if(tool==='list_open_files')return {workspace:space.name||null,active:space.active,files:space.tabs.map(path=>({path,unsaved:!!space.docs.get(path)?.dirty}))};
-  if(!space.tabs.includes(args.path))throw Error('Open this file in Tandem first.');
-  const doc=space.docs.get(args.path),value=doc.text.toString(),revision=doc.bufferId+'-'+doc.editCount;
+  if(tool==='list_project_files'){
+    if(!space.name)throw Error('No project is open in Tandem.');
+    const q=(args.query||'').toLowerCase(),list=space.files.filter(p=>p.toLowerCase().includes(q));
+    return {workspace:space.name,total:list.length,files:list.slice(0,2000),truncated:list.length>2000};
+  }
+  if(tool==='open_file'){
+    if(!space.files.includes(args.path))throw Error('No such text file in this project. Use list_project_files.');
+    await openFile(args.path);
+    const doc=space.docs.get(args.path);if(!doc)throw Error('The file could not be opened.');
+    return {path:args.path,revision:revisionOf(doc),text:doc.text.toString()};
+  }
+  if(tool==='create_file'){
+    if(isGuest() || !local.name)throw Error('Only the project host can create files.');
+    const content=(args.text||'').replace(/\r\n?/g,'\n');checkText(content);
+    await api.create(args.path);await refresh();await openFile(args.path);
+    const doc=space.docs.get(args.path);if(!doc)throw Error('The file was created but could not be opened.');
+    if(content)setAll(doc,content);
+    toast(who+' created '+basename(args.path)+'.');
+    return {path:args.path,revision:revisionOf(doc),unsaved:doc.dirty};
+  }
+  if(!space.tabs.includes(args.path))throw Error('Open this file first with open_file.');
+  if(tool==='save_file'){
+    if(isGuest())throw Error('Only the host can save shared files.');
+    await saveFile(args.path);
+    const doc=space.docs.get(args.path);
+    toast(who+' saved '+basename(args.path)+'.');
+    return {path:args.path,saved:!doc.dirty,revision:revisionOf(doc)};
+  }
+  const doc=space.docs.get(args.path),value=doc.text.toString(),revision=revisionOf(doc);
   if(tool==='read_open_file')return {path:args.path,revision,text:value};
+  if(tool==='write_file'){
+    if(args.revision!==revision)throw Error('This tab changed. Read the file again before editing.');
+    const next=args.text.replace(/\r\n?/g,'\n');checkText(next);
+    if(next!==value){setAll(doc,next);toast(who+' rewrote '+basename(args.path)+'.');}
+    return {path:args.path,revision:revisionOf(doc),unsaved:doc.dirty};
+  }
   if(tool!=='replace_text')throw Error('Unknown editor tool.');
   if(args.revision!==revision)throw Error('This tab changed. Read the file again before editing.');
   const old=args.oldText.replace(/\r\n?/g,'\n'),next=args.newText.replace(/\r\n?/g,'\n');
@@ -497,13 +540,13 @@ function mcpTool(client,tool,args){
     doc.undo.stopCapturing();
     doc.doc.transact(()=>{if(old.length)doc.text.delete(at,old.length);if(next.length)doc.text.insert(at,next);},'mcp');
     doc.undo.stopCapturing();
-    toast(({codex:'Codex',opencode:'OpenCode',claude:'Claude Code',desktop:'Claude Desktop'})[client]+' edited '+basename(args.path)+'.');
+    toast(who+' edited '+basename(args.path)+'.');
   }
   return {path:args.path,revision:doc.bufferId+'-'+doc.editCount,unsaved:doc.dirty};
 }
 api.onMcpCall(({request,client,tool,args})=>{
-  try{const result=mcpTool(client,tool,args);api.mcpReply(request,true,result);}
-  catch(e){api.mcpReply(request,false,message(e));}
+  Promise.resolve().then(()=>mcpTool(client,tool,args))
+    .then(result=>api.mcpReply(request,true,result),e=>api.mcpReply(request,false,message(e)));
 });
 bind('keysBtn',()=>modal('Keyboard shortcuts','keyboard',keyRows(shortcuts.length)));
 bind('openBtn',()=>choose());bind('newBtn',newFile);bind('saveBtn',async()=>{await saveFile();toast('File saved.');});bind('moreBtn',fileActions);bind('refreshBtn',refresh);

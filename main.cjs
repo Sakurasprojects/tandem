@@ -70,12 +70,12 @@ app.whenReady().then(async () => {
     callEditor:(client,tool,args)=>new Promise((resolve,reject)=>{
       if(win.isDestroyed())return reject(Error('Open Tandem to use editor tools.'));
       const request=randomUUID();
-      const timer=setTimeout(()=>{requests.delete(request);reject(Error('The editor did not respond.'));},12000);
+      const timer=setTimeout(()=>{requests.delete(request);reject(Error('The editor did not respond.'));},30000);
       requests.set(request,{resolve,reject,timer});
       win.webContents.send('tandem:mcp-call',{request,client,tool,args});
     })
   });
-  mcp.exclusive(()=>mcp.start()).then(()=>autoConnect(mcp,win)).catch(()=>{});
+  mcp.exclusive(()=>mcp.start()).then(()=>mcp.refresh().catch(()=>{})).then(()=>autoConnect(mcp,win)).catch(()=>{});
   checkVersion(win);
   win.on('closed',()=>{
     mcp.stop();
