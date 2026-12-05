@@ -6,6 +6,13 @@ Tandem is a portable Windows x64 code editor for two people. Run the same Tandem
 
 **[Download Tandem.exe](https://github.com/Sakurasprojects/tandem/releases/latest/download/Tandem.exe)** (Windows x64, portable — just double-click it). If Windows shows *Windows protected your PC*, click **More info → Run anyway**. Both people need their own copy.
 
+Both people must run the same version. Tandem shows its version in the bottom-right corner and tells you when a newer one is on GitHub.
+
+- **update.bat**: put it next to Tandem.exe and double-click it. It checks GitHub, downloads the newest Tandem.exe into that folder, and offers to run the cleaner.
+- **clean.bat**: finds other copies of Tandem in your user folders (old downloads, unpacked builds, temporary extractions) and moves them to the Recycle Bin after you confirm. It keeps the Tandem.exe next to it, and only touches files whose version info says Product and Company "Tandem".
+
+Get both from the [latest release](https://github.com/Sakurasprojects/tandem/releases/latest).
+
 ## Code together
 
 1. On the host computer, choose **Open folder** and open the project.

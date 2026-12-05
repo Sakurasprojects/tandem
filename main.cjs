@@ -43,6 +43,17 @@ async function autoConnect(mcp, win) {
   if (!win.isDestroyed() && win.webContents.isLoading()) await new Promise(r=>win.webContents.once('did-finish-load',r));
   if (!win.isDestroyed()) { win.webContents.send('tandem:mcp-status'); win.webContents.send('tandem:mcp-auto',results); }
 }
+// Compare this build with the newest GitHub release and tell the window.
+const newer=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);}return false;};
+async function checkVersion(win){
+  let latest=null;
+  try{
+    const res=await fetch('https://api.github.com/repos/Sakurasprojects/tandem/releases/latest',{headers:{'User-Agent':'Tandem','Accept':'application/vnd.github+json'},signal:AbortSignal.timeout(8000)});
+    if(res.ok){const tag=String((await res.json()).tag_name||'').replace(/^v/,'');if(/^\d+\.\d+\.\d+$/.test(tag) && newer(tag,app.getVersion()))latest=tag;}
+  }catch{}
+  if(!win.isDestroyed() && win.webContents.isLoading())await new Promise(r=>win.webContents.once('did-finish-load',r));
+  if(!win.isDestroyed())win.webContents.send('tandem:version',{current:app.getVersion(),latest});
+}
 app.whenReady().then(async () => {
   try { const list = JSON.parse(await fs.readFile(recentFile(),'utf8')); if (Array.isArray(list)) recent = list.filter(x=>typeof x==='string').slice(0,5); } catch {}
   Menu.setApplicationMenu(null);
@@ -65,6 +76,7 @@ app.whenReady().then(async () => {
     })
   });
   mcp.exclusive(()=>mcp.start()).then(()=>autoConnect(mcp,win)).catch(()=>{});
+  checkVersion(win);
   win.on('closed',()=>{
     mcp.stop();
     for(const job of requests.values()){clearTimeout(job.timer);job.reject(Error('Editor closed.'));}

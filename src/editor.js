@@ -14,7 +14,7 @@ const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const basename=p=>p.split(/[\\/]/).pop();
 const mark=p=>{const l=language(p);return '<span class="fileMark" style="color:'+l.color+'">'+esc(l.mark)+'</span>';};
 function message(e){return String(e?.message||e).replace(/^Error invoking remote method '[^']+': (Error: )?/,'').replace(/^Error: /,'');}
-function toast(text){const n=document.createElement('div');n.className='toast';n.textContent=text;$('toasts').append(n);setTimeout(()=>n.remove(),4600);}
+function toast(text,ms=4600){const n=document.createElement('div');n.className='toast';n.textContent=text;$('toasts').append(n);setTimeout(()=>n.remove(),ms);}
 function guarded(fn){return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>{if($('dialog').open && $('err'))$('err').textContent=message(e);else toast(message(e));});}
 function bind(id,fn){$(id).onclick=guarded(fn);}
 function makeSpace(name='',files=[]){return {name,files,docs:new Map(),loading:new Map(),tabs:[],active:null,expanded:new Set(),intent:0};}
@@ -234,6 +234,7 @@ async function startHost(selected){
   roomDialog();
 }
 async function startGuest(invite){
+  if(/^tandem1\./.test(invite))throw Error('That invite was made by an old version of Tandem (1.1). Both of you need the newest Tandem: run update.bat, or download it from github.com/Sakurasprojects/tandem.');
   if(!isInvite(invite))throw Error('Paste a Tandem invite code.');
   const r=createRoom('guest',new Set(),invite);
   try{await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
@@ -244,6 +245,7 @@ async function collaborate(){
   if(room)return roomDialog();
   const clip=await api.paste().catch(()=>'');
   if(clip && clip!==lastClip && isInvite(clip))return joinDialog(clip);
+  if(clip && clip!==lastClip && /^tandem1\./.test(clip)){lastClip=clip;toast('That invite was made by an old version of Tandem (1.1). Both of you need the newest Tandem: run update.bat, or download it from github.com/Sakurasprojects/tandem.');}
   modal('Collaborate','users','<p>Share your whole project in one click. Send your friend the invite — they copy it and press Collaborate, and you’re connected. If the connection drops, Tandem reconnects by itself.</p>'+
     field('Your name','yourName',localStorage.getItem('display-name')||(local.name?'Host':'Guest'))+
     actions(btn('join','Join a session'),...(local.name?[btn('pick','Choose files…')]:[]),btn('host',local.name?'Share whole project':'Open folder to share',true)));
@@ -512,6 +514,11 @@ window.addEventListener('keydown',e=>{
 },true);
 api.recent().then(list=>{recents=list;redraw();}).catch(e=>toast(message(e)));
 initIsrael();
+api.onVersion(({current,latest})=>{
+  $('appVersion').textContent='v'+current+(latest?' · update '+latest+' available':'');
+  $('appVersion').classList.toggle('updateReady',!!latest);
+  if(latest)toast('Tandem '+latest+' is available. Run update.bat next to Tandem.exe, or download it from github.com/Sakurasprojects/tandem.',12000);
+});
 api.onMcpAuto(results=>{
   const names={opencode:'OpenCode',codex:'Codex',claude:'Claude Code',desktop:'Claude Desktop'};
   const on=Object.keys(results).filter(id=>results[id]==='enabled').map(id=>names[id]);
