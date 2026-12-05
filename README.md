@@ -28,7 +28,11 @@ Tandem exchanges project data through an encrypted WebRTC data channel, directly
 
 If the connection drops, Tandem reconnects automatically and merges edits made in the meantime. The same invite works for the whole session, even if your friend restarts Tandem.
 
-VPNs and strict networks often block direct connections. Tandem then tries a public relay over ports 80/443 (the shared Open Relay login, which is best-effort and may be unavailable). For a dependable relay, create a free TURN account (for example at metered.ca) and enter it under **Connection settings** on both computers. It is saved on that computer.
+VPNs and strict networks (school, work, phone hotspots) often block direct connections. Then you need a relay, and only one of you needs it: sign up for free at metered.ca, open your TURN app, copy its credentials API link (it ends in `?apiKey=…`), and paste it under **Collaborate → Connection settings → Relay API link**. You can also enter any TURN server directly. Settings are saved on that computer. If a first connection keeps failing, Tandem stops after a few tries and shows **Couldn't connect** with these steps instead of retrying forever.
+
+The free ntfy.sh service allows 250 messages per day per internet address. Tandem uses about one message per connection attempt, but VPN addresses are shared with other people; if the limit is used up, Tandem tells you.
+
+As a session guest you, or your AI tools, can create and save files: the host's Tandem asks once per session whether to allow it, then creates or saves the file on the host computer.
 
 ## Editing
 

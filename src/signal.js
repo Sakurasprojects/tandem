@@ -10,6 +10,8 @@ const b64url=b=>base64(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''
 const unb64url=s=>bytes(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4));
 const hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const gzip=async text=>new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+const gunzip=async data=>await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
 
 export function newInvite(){return prefix+b64url(crypto.getRandomValues(new Uint8Array(48)));}
 export function isInvite(value){
@@ -60,8 +62,10 @@ export class Signal{
     let packet;
     try{
       const data=bytes(text);
-      const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12)},await this.key(),data.subarray(12));
-      packet=JSON.parse(new TextDecoder().decode(plain));
+      const plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12)},await this.key(),data.subarray(12)));
+      // Version 1.5+ compresses packets (gzip starts with 1f 8b); 1.4 sent plain JSON.
+      if(plain[0]===0x1f && plain[1]===0x8b)packet=JSON.parse(await gunzip(plain));
+      else{packet=JSON.parse(new TextDecoder().decode(plain));if(packet && packet.from!==this.me)packet={t:'old',from:packet.from};}
     }catch{return;} // Not ours or tampered with.
     if(!packet || packet.from===this.me || typeof packet.t!=='string')return;
     await this.onMessage(packet);
@@ -71,12 +75,18 @@ export class Signal{
   async post(packet){
     if(this.closed)return;
     const iv=crypto.getRandomValues(new Uint8Array(12));
-    const sealed=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await this.key(),new TextEncoder().encode(JSON.stringify({...packet,from:this.me}))));
+    const sealed=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await this.key(),await gzip(JSON.stringify({...packet,from:this.me}))));
     const body=new Uint8Array(12+sealed.length);body.set(iv);body.set(sealed,12);
     const text=base64(body);
     if(text.length>4000)throw Error('Connection details are too large for the signal service.');
     for(let attempt=0;attempt<5 && !this.closed;attempt++){
-      try{const res=await fetch(server+this.topic,{method:'POST',body:text,cache:'no-store'});if(res.ok)return;if(res.status!==429 && res.status<500)return;}catch{}
+      try{
+        const res=await fetch(server+this.topic,{method:'POST',body:text,cache:'no-store'});
+        if(res.ok)return;
+        // ntfy.sh allows 250 messages per day per internet address; VPN addresses are shared.
+        if(res.status===429){this.onLimit?.();throw Error('limit');}
+        if(res.status<500)return;
+      }catch(e){if(e.message==='limit')throw Error('The connection service limit for your internet address is used up for today.');}
       await wait(1000*2**attempt);
     }
   }

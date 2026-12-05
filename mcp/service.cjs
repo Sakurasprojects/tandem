@@ -17,11 +17,11 @@ const toolList=[
     inputSchema:schema({query:text},[]),annotations:{readOnlyHint:true}},
   {name:'open_file',description:'Open a project file as a tab in Tandem so it can be read and edited. Returns its text and revision.',
     inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:false,openWorldHint:false}},
-  {name:'create_file',description:'Create a new text file in the open project (folders in the path must already exist), open it as a tab, and optionally fill it with text. Not available to a session guest.',
+  {name:'create_file',description:'Create a new text file in the open project (folders in the path must already exist), open it as a tab, and optionally fill it with text. In a live session as guest, the host is asked once to allow file changes.',
     inputSchema:schema({path:text,text},['path']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
   {name:'write_file',description:'Replace the entire text of an open tab. Supply the revision from read_open_file or open_file. Undoable; the change stays unsaved until save_file or the user saves.',
     inputSchema:schema({path:text,revision:text,text},['path','revision','text']),annotations:{readOnlyHint:false,openWorldHint:false}},
-  {name:'save_file',description:'Save an open tab to disk. Only the project host can save; a session guest cannot.',
+  {name:'save_file',description:'Save an open tab to disk. As a session guest, the file is saved on the host computer after the host allows file changes once per session.',
     inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:false,openWorldHint:false}}
 ];
 const keygen=()=>crypto.randomBytes(32).toString('hex');
@@ -130,7 +130,7 @@ class McpService{
     socket.on('data',header);
   }
   async attach(socket,id){
-    const server=new Server({name:'tandem-editor',version:'1.4.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Find files with list_project_files, open them with open_file, and read a tab before editing it. Prefer replace_text for small edits and write_file for full rewrites. Edits stay unsaved until save_file or the user saves.'});
+    const server=new Server({name:'tandem-editor',version:'1.5.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Find files with list_project_files, open them with open_file, and read a tab before editing it. Prefer replace_text for small edits and write_file for full rewrites. Edits stay unsaved until save_file or the user saves.'});
     const client={id,initialized:false};this.connections.set(socket,client);
     server.oninitialized=()=>{client.initialized=true;this.onStatus();};
     server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:toolList}));

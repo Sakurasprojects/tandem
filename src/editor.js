@@ -42,7 +42,7 @@ function live(){return room?.phase==='live';}
 function status(){
   const anyDirty=[...local.docs.values()].some(d=>d.dirty) || (!!guestSpace && [...guestSpace.docs.values()].some(d=>d.dirty));
   api.status(anyDirty,!!room).catch(()=>{});
-  const label=live()?'Live with '+(room.peer||'friend'):room?.phase==='offline'?'Session ended':room?.phase==='reconnecting'?(room.everLive?'Reconnecting to '+(room.peer||'friend')+'…':'Connecting…'):room?.phase==='connecting'?'Connecting…':room?'Waiting for your friend':'Local workspace';
+  const label=live()?'Live with '+(room.peer||'friend'):room?.phase==='offline'?'Session ended':room?.phase==='stuck'?'Couldn’t connect':room?.phase==='reconnecting'?(room.everLive?'Reconnecting to '+(room.peer||'friend')+'…':'Connecting…'):room?.phase==='connecting'?'Connecting…':room?'Waiting for your friend':'Local workspace';
   $('connection').innerHTML='<b class="dot '+(live()?'live':room?'waiting':'')+'"></b>'+esc(label);
   $('sessionBtn').querySelector('span').textContent=live()?'Live session':room?'Session details':'Collaborate';
   peerInfo();
@@ -165,18 +165,23 @@ async function choose(recent){
   if(picked.truncated)toast('Showing the first 10,000 files. Open a smaller folder to see more.');
 }
 async function saveFile(name=space.active){
-  if(!name)return;if(isGuest()){toast('The host saves shared files. Use File actions to save your own copy.');return;}
+  if(!name)return;
+  if(isGuest()){await hostRequest('save',name);toast('The host saved '+basename(name)+'.');return;}
   const doc=space.docs.get(name),value=doc.text.toString();await api.save(name,value);
   doc.saved=value;doc.dirty=doc.text.toString()!==value;
   if(live() && room.subscribed.has(name))room.link.send({kind:'saved',path:name,value});
   paintTabs();status();
 }
 async function saveAll(){if(isGuest())return saveFile();let n=0;for(const [p,d] of local.docs)if(d.dirty){await saveFile(p);n++;}toast(n?'Saved '+n+' file'+(n===1?'':'s')+'.':'All changes are saved.');}
-async function refresh(){if(!local.name||isGuest())return;const listing=await api.list();local.files=listing.files;paintTree();}
+async function refresh(){
+  if(!local.name||isGuest())return;const listing=await api.list();local.files=listing.files;paintTree();
+  // Whole-project sessions share files added later, too.
+  if(room?.role==='host' && room.whole){const before=room.shared.size;for(const f of local.files)room.shared.add(f);if(room.shared.size!==before && live())room.link.send({kind:'files',files:[...room.shared]});}
+}
 function newFile(){
-  if(!local.name||isGuest()){toast('Open a local project folder to create a file.');return;}
+  if(!isGuest() && !local.name){toast('Open a local project folder to create a file.');return;}
   modal('New file','file-plus','<p>Enter a file name. You can include an existing subfolder.</p>'+field('File name','newName','','src/example.js')+actions(btn('createFile','Create file',true)));
-  bind('createFile',async()=>{const p=$('newName').value.trim().replace(/\\/g,'/');await api.create(p);await refresh();close();await openFile(p);});$('newName').onkeydown=e=>{if(e.key==='Enter')$('createFile').click();};
+  bind('createFile',async()=>{const p=$('newName').value.trim().replace(/\\/g,'/');if(isGuest())await hostRequest('create',p);else{await api.create(p);await refresh();}close();await openFile(p);});$('newName').onkeydown=e=>{if(e.key==='Enter')$('createFile').click();};
 }
 function quick(){
   if(!space.name){toast('Open a project or join a session to find files.');return;}
@@ -194,18 +199,34 @@ function fileActions(){
 // ---- Sessions: one invite code, encrypted signalling, automatic reconnect ----
 try{relaySettings=JSON.parse(localStorage.getItem('turn-relay')||'null');}catch{relaySettings=null;}
 function relayForm(){
-  return '<details><summary>Connection settings (VPN / strict networks)</summary><p>Tandem tries a direct connection first, then a public relay on port 443 that works through most VPNs. For a dependable relay, create a free TURN account (for example at metered.ca) and enter it here on both computers. It is saved on this computer.</p>'+
-    field('TURN server','turnUrl',relaySettings?.urls||'','turns:yourname.metered.live:443?transport=tcp')+
+  return '<details><summary>Connection settings (VPN / strict networks)</summary><p>VPNs and strict networks can block direct connections. A relay fixes that, and only <b>one</b> of you needs it. Free option: sign up at metered.ca, open TURN Server → your app, and copy the credentials API link (it ends in ?apiKey=…). It is saved on this computer.</p>'+
+    field('Relay API link (metered.ca)','turnApi',relaySettings?.api||'','https://yourapp.metered.live/api/v1/turn/credentials?apiKey=…')+
+    '<p class="note">Or enter a TURN server directly:</p>'+
+    field('TURN server','turnUrl',relaySettings?.urls||'','turns:relay.example.com:443?transport=tcp')+
     field('Relay username','turnUser',relaySettings?.username||'')+
     '<label class="fields"><span>Relay password</span><input id="turnPass" type="password" autocomplete="off" placeholder="'+(relaySettings?.credential?'Saved':'')+'"></label></details>';
 }
 function readRelay(){
   if(!$('turnUrl'))return;
-  const url=$('turnUrl').value.trim();
-  if(!url){relaySettings=null;localStorage.removeItem('turn-relay');return;}
-  if(!/^turns?:[a-z0-9.\-[\]:]+(?:\?transport=(?:udp|tcp))?$/i.test(url))throw Error('Use a TURN URL beginning with turn: or turns:.');
-  relaySettings={urls:url,username:$('turnUser').value,credential:$('turnPass').value||relaySettings?.credential||''};
+  const url=$('turnUrl').value.trim(),apiLink=$('turnApi').value.trim();
+  if(!url && !apiLink){relaySettings=null;localStorage.removeItem('turn-relay');return;}
+  if(url && !/^turns?:[a-z0-9.\-[\]:]+(?:\?transport=(?:udp|tcp))?$/i.test(url))throw Error('Use a TURN URL beginning with turn: or turns:.');
+  if(apiLink && !/^https:\/\/[a-z0-9-]+\.metered\.live\/api\/v1\/turn\/credentials\?apiKey=[A-Za-z0-9_-]+$/.test(apiLink))throw Error('Paste the Metered credentials API link, like https://yourapp.metered.live/api/v1/turn/credentials?apiKey=…');
+  relaySettings={api:apiLink||undefined,urls:url||undefined,username:$('turnUser').value,credential:$('turnPass').value||relaySettings?.credential||''};
   localStorage.setItem('turn-relay',JSON.stringify(relaySettings));
+}
+// Relay servers for this session: a TURN server entered directly and/or fresh credentials from Metered.
+async function relayServers(){
+  const list=relaySettings?.urls?[{urls:relaySettings.urls,username:relaySettings.username,credential:relaySettings.credential}]:[];
+  if(relaySettings?.api){
+    try{
+      const res=await fetch(relaySettings.api,{cache:'no-store'});
+      if(!res.ok)throw Error('HTTP '+res.status);
+      const data=await res.json();
+      if(Array.isArray(data))list.push(...data.filter(x=>x && (typeof x.urls==='string' || Array.isArray(x.urls))).slice(0,8));
+    }catch(e){toast('Could not load your relay from Metered ('+message(e)+'). Check the relay link in Connection settings.',9000);}
+  }
+  return list;
 }
 function shareDialog(){
   const selected=new Set(local.active?[local.active]:[]);
@@ -225,9 +246,9 @@ function joinDialog(prefill=''){
   bind('joinNow',()=>waitButton('joinNow','Joining…',()=>{readRelay();return startGuest($('inviteInput').value.trim());}));
   if(prefill){$('inviteInput').value=prefill;lastClip=prefill;$('joinNow').click();}
 }
-async function startHost(selected){
-  const invite=newInvite(),r=createRoom('host',selected,invite);
-  try{await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
+async function startHost(selected,whole=false){
+  const invite=newInvite(),r=createRoom('host',selected,invite);r.whole=whole;
+  try{r.relays=await relayServers();await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
   if(room!==r)return;r.phase='waiting';status();
   await api.copy(invite);lastClip=invite;
   toast('Invite copied. Paste it to your friend — Tandem connects as soon as they open it.');
@@ -237,7 +258,7 @@ async function startGuest(invite){
   if(/^tandem1\./.test(invite))throw Error('That invite was made by an old version of Tandem (1.1). Both of you need the newest Tandem: run update.bat, or download it from github.com/Sakurasprojects/tandem.');
   if(!isInvite(invite))throw Error('Paste a Tandem invite code.');
   const r=createRoom('guest',new Set(),invite);
-  try{await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
+  try{r.relays=await relayServers();await r.signal.start();}catch(e){if(room===r)leave(false);throw e;}
   if(room!==r)return;r.phase='connecting';status();roomDialog();
   scheduleRetry(r,0);
 }
@@ -251,23 +272,25 @@ async function collaborate(){
     actions(btn('join','Join a session'),...(local.name?[btn('pick','Choose files…')]:[]),btn('host',local.name?'Share whole project':'Open folder to share',true)));
   bind('join',()=>joinDialog());
   if($('pick'))bind('pick',shareDialog);
-  bind('host',()=>waitButton('host','Creating invite…',async()=>{if(!local.name){await choose();if(!local.name)return;collaborate();return;}await startHost(new Set(local.files));}));
+  bind('host',()=>waitButton('host','Creating invite…',async()=>{if(!local.name){await choose();if(!local.name)return;collaborate();return;}await startHost(new Set(local.files),true);}));
 }
 function createRoom(role,shared,invite){
   if(room)throw Error('End the current session first.');
   const name=(($('yourName')?.value||'').trim() || localStorage.getItem('display-name') || (role==='host'?'Host':'Guest')).slice(0,32);localStorage.setItem('display-name',name);
   const r={role,shared,subscribed:new Set(),name,phase:'starting',peer:'',code:invite,attempt:null,link:null,everLive:false,early:new Map(),fails:0};
   r.signal=new Signal(invite,m=>room===r?signalIn(r,m):undefined);
+  r.signal.onLimit=()=>{if(room!==r || r.limitShown)return;r.limitShown=true;
+    toast('The free connection service (ntfy.sh) allows 250 messages a day per internet address, and yours is used up. VPN addresses are shared with other people, so try turning the VPN off, or try again tomorrow.',15000);};
   room=r;status();return r;
 }
 function newLink(r,attempt){
   r.link?.close();r.attempt=attempt;
   const link=new Link({
-    candidate:c=>r.signal.send({t:'ice',a:attempt,c}).catch(()=>{}),
+    candidate:()=>{},
     connected:()=>{if(room===r && r.link===link)onLive(r);},
     received:packet=>{if(room===r && r.link===link)packetIn(r,packet).catch(e=>{if(room===r)link.fail(message(e));});},
     ended:()=>{if(room===r && r.link===link)onDrop(r);}
-  },relaySettings);
+  },r.relays||[]);
   r.link=link;
   for(const c of r.early.get(attempt)||[])link.addIce(c);
   r.early.clear();
@@ -275,6 +298,8 @@ function newLink(r,attempt){
 }
 async function signalIn(r,m){
   if(m.t==='bye'){endedByPeer(r);return;}
+  if(m.t==='old'){if(!r.oldShown){r.oldShown=true;toast('Your friend is running an older Tandem. Both of you need the newest version: run update.bat or download it from github.com/Sakurasprojects/tandem.',15000);}return;}
+  if(m.t==='giveup' && r.role==='host'){toast((r.peer||'Your friend')+' could not connect. A VPN or strict network is probably blocking the direct route; one of you needs a relay (Collaborate → Connection settings).',15000);r.link?.close();return;}
   if(r.role==='host'){
     if(m.t==='join'){
       r.peer=String(m.name||r.peer||'Friend').slice(0,32);
@@ -304,6 +329,7 @@ function scheduleRetry(r,ms){
   if(r.role!=='guest')return;
   r.retry=setTimeout(()=>{
     if(room!==r || r.phase==='live' || r.phase==='offline')return;
+    if(r.phase==='stuck')return;
     if(!r.link || r.link.closed)r.signal.send({t:'join',name:r.name}).catch(()=>{});
     scheduleRetry(r,40000);
   },ms);
@@ -327,9 +353,15 @@ function onDrop(r,quiet=false){
   for(const p of pending.values())p.reject(Error('Reconnecting to your friend…'));pending.clear();
   r.peerFocus=null;r.pointer=null;drawPointer();paintTabs();paintTree();status();
   if(wasLive && !quiet)toast('Connection dropped. Reconnecting automatically — keep editing.');
-  if(!wasLive && ++r.fails===2)toast('Still connecting… If one of you uses a VPN, it may block direct connections. Tandem keeps trying through a relay; you can add your own under Connection settings.');
+  if(quiet){if(dialog.open && dialog.dataset.room==='1')roomDialog();return;}
+  const fails=wasLive?(r.fails=0):++r.fails;
+  // A first connection that keeps failing usually means no direct route: stop and say why.
+  if(!r.everLive && r.role==='guest' && fails>=4){
+    r.phase='stuck';clearTimeout(r.retry);r.link?.close();r.link=null;
+    r.signal.send({t:'giveup'}).catch(()=>{});status();roomDialog();return;
+  }
   if(dialog.open && dialog.dataset.room==='1')roomDialog();
-  if(!quiet)scheduleRetry(r,wasLive?800:3000);
+  scheduleRetry(r,wasLive?800:Math.min(3000*2**Math.max(0,fails-1),30000));
 }
 function endedByPeer(r){
   if(room!==r)return;
@@ -350,6 +382,10 @@ async function packetIn(r,m){
     dropView();r.shared=new Set(m.files);guestSpace=makeSpace(String(m.project||'Shared project').slice(0,150),[...r.shared]);space=guestSpace;
     redraw();guarded(()=>openFile(r.shared.has(m.active)?m.active:m.files[0]))();return;
   }
+  if(m.kind==='files' && r.role==='guest' && guestSpace && Array.isArray(m.files) && m.files.length<=10000 && m.files.every(x=>typeof x==='string' && x && x.length<=2000)){
+    r.shared=new Set(m.files);guestSpace.files=[...r.shared];paintTree();return;}
+  if(m.kind==='request' && r.role==='host'){hostHandle(r,m);return;}
+  if(m.kind==='reply' && r.role==='guest'){const job=hostJobs.get(m.id);if(job){hostJobs.delete(m.id);clearTimeout(job.timer);m.ok?job.resolve(m):job.reject(Error(String(m.error||'The host refused.')));}return;}
   if(m.kind==='focus'){r.peerFocus=typeof m.path==='string' && r.shared.has(m.path)?m.path:null;paintTabs();paintTree();peerInfo();return;}
   if(m.kind==='pointer'){r.pointer=m;r.pointerAt=Date.now();drawPointer();return;}
   if(typeof m.path!=='string' || !r.shared.has(m.path))return;
@@ -392,6 +428,9 @@ function roomDialog(){
   if(r.phase==='live'){
     modal('Live session','users','<p>Editing '+esc(space.name||'the project')+' together. The host saves edits to disk.</p><div class="pills"><span class="pill">'+esc(r.name)+' (you)</span><span class="pill peer">'+esc(r.peer||'Friend')+'</span></div><div class="note">'+r.shared.size+' shared file'+(r.shared.size===1?'':'s')+'. If the connection drops, Tandem reconnects by itself.</div>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));
     bind('doneRoom',close);
+  }else if(r.phase==='stuck'){
+    modal('Couldn’t connect','unplug','<p>Tandem reached your friend’s app but could not open a direct connection. This almost always means a VPN or strict network (school, work, phone hotspot) is blocking it.</p><p><b>Fix:</b> one of you adds a free relay below, or turns the VPN off for Tandem, then press Try again. The same invite still works.</p>'+relayForm()+actions(btn('endRoom','Cancel session'),btn('retryNow','Try again',true)));
+    bind('retryNow',()=>waitButton('retryNow','Retrying…',async()=>{readRelay();r.relays=await relayServers();r.fails=0;r.phase=r.everLive?'reconnecting':'connecting';status();roomDialog();scheduleRetry(r,0);}));
   }else if(r.phase==='offline'){
     modal('Session ended','unplug','<p>'+esc(r.reason||'The session has ended.')+'</p><p>'+(r.role==='guest'?'Open buffers are still available. Use File actions → Save a copy to keep your work.':'Your project and edits are still open.')+'</p>'+actions(btn('endRoom',exitLabel),btn('doneRoom','Back to editor',true)));bind('doneRoom',close);
   }else{
@@ -403,7 +442,7 @@ function roomDialog(){
     modal(title,'link','<p>'+text+'</p>'+(host?inviteBox():'')+relayForm()+actions(btn('endRoom',again?exitLabel:'Cancel session'),btn('retryNow','Save settings & retry'),btn('doneRoom','Back to editor',true)));
     if(host){$('outCode').value=r.code;bind('copyCode',async()=>{await api.copy(r.code);lastClip=r.code;$('copyCode').innerHTML=icon('check')+'Copied';});}
     bind('doneRoom',close);
-    bind('retryNow',()=>{readRelay();if(r.role==='guest'){r.link?.close();r.link=null;scheduleRetry(r,0);}toast('Relay saved. Retrying…');});
+    bind('retryNow',()=>waitButton('retryNow','Retrying…',async()=>{readRelay();r.relays=await relayServers();if(r.role==='guest'){r.fails=0;r.link?.close();r.link=null;scheduleRetry(r,0);}toast('Settings saved. Retrying…');}));
   }
   dialog.dataset.room='1';
   bind('endRoom',async()=>{
@@ -421,6 +460,39 @@ function leave(draw=true){
   if(guestSpace){dropView();reset(guestSpace);guestSpace=null;space=local;}
   for(const doc of local.docs.values()){doc.clearPeer();doc.user('You',false);}
   if(draw)redraw();else status();
+}
+// ---- Guest requests: the host's Tandem creates and saves files on the guest's behalf ----
+const hostJobs=new Map();
+function hostRequest(action,path){
+  if(!live() || room.role!=='guest')throw Error('Connect to the host first.');
+  const id=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{hostJobs.delete(id);reject(Error('The host did not answer. They may need to press Allow in their Tandem window.'));},60000);
+    hostJobs.set(id,{resolve,reject,timer});
+    room.link.send({kind:'request',id,action,path});
+  });
+}
+async function hostHandle(r,m){
+  const reply=(ok,extra)=>{if(room===r && live())r.link.send({kind:'reply',id:m.id,ok,...extra});};
+  try{
+    if(typeof m.id!=='string' || m.id.length>64 || typeof m.path!=='string' || !['create','save'].includes(m.action))throw Error('Invalid request.');
+    const path=m.path.replace(/\\/g,'/');
+    if(m.action==='save' && !r.shared.has(path))throw Error('That file is not shared.');
+    if(!r.guestWrite){
+      if(!r.asking)r.asking=api.confirm('Allow '+(r.peer||'your friend')+' to create and save files?','For the rest of this session, they and their AI tools can add files to '+(local.name||'your project')+' and save shared files to your disk. They still cannot delete anything.','Allow').then(ok=>{r.guestWrite=ok;r.asking=null;return ok;});
+      if(!await r.asking && !r.guestWrite)throw Error('The host declined file changes.');
+    }
+    if(m.action==='create'){
+      await api.create(path);await refresh();r.shared.add(path);
+      if(live())r.link.send({kind:'files',files:[...r.shared]});
+      toast((r.peer||'Your friend')+' created '+basename(path)+'.');
+    }else{
+      if(!local.docs.has(path))throw Error('The host does not have this file open.');
+      await saveFile(path);
+      toast((r.peer||'Your friend')+' saved '+basename(path)+'.');
+    }
+    reply(true,{path});
+  }catch(e){reply(false,{error:message(e)});}
 }
 // ---- Live presence: what the other person is editing and where their mouse is ----
 let lastClip='',pointerSent=0,pointerTimer=null;
@@ -505,9 +577,10 @@ async function mcpTool(client,tool,args){
     return {path:args.path,revision:revisionOf(doc),text:doc.text.toString()};
   }
   if(tool==='create_file'){
-    if(isGuest() || !local.name)throw Error('Only the project host can create files.');
     const content=(args.text||'').replace(/\r\n?/g,'\n');checkText(content);
-    await api.create(args.path);await refresh();await openFile(args.path);
+    if(isGuest())await hostRequest('create',args.path);
+    else{if(!local.name)throw Error('Open a project folder in Tandem first.');await api.create(args.path);await refresh();}
+    await openFile(args.path);
     const doc=space.docs.get(args.path);if(!doc)throw Error('The file was created but could not be opened.');
     if(content)setAll(doc,content);
     toast(who+' created '+basename(args.path)+'.');
@@ -515,7 +588,6 @@ async function mcpTool(client,tool,args){
   }
   if(!space.tabs.includes(args.path))throw Error('Open this file first with open_file.');
   if(tool==='save_file'){
-    if(isGuest())throw Error('Only the host can save shared files.');
     await saveFile(args.path);
     const doc=space.docs.get(args.path);
     toast(who+' saved '+basename(args.path)+'.');

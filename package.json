@@ -1,7 +1,7 @@
 {
   "name": "tandem-workspace",
   "productName": "Tandem",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "A desktop code editor for two people.",
   "author": "Tandem",
   "main": "main.cjs",

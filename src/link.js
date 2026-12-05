@@ -6,24 +6,28 @@ export function base64(bytes) {
 }
 export function bytes(s) { return Uint8Array.from(atob(s),c=>c.charCodeAt(0)); }
 
-// Several STUN servers find a direct route. The relay entries carry traffic over TCP/TLS on
-// ports 80/443 when a VPN or strict network blocks direct UDP connections.
-// The shared Open Relay login is a best-effort fallback whose availability is not guaranteed;
-// a relay saved in Connection settings is tried as well.
+// STUN servers find a direct route. A relay (TURN) from Connection settings carries traffic
+// when a VPN or strict network blocks direct connections; one side having a relay is enough.
 const defaultServers = [
-  {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun.cloudflare.com:3478']},
-  {urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turn:openrelay.metered.ca:443?transport=tcp'],
-    username:'openrelayproject',credential:'openrelayproject'}
+  {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun.cloudflare.com:3478']}
 ];
+// Wait until all network candidates are known (or a few seconds pass) so one message carries them all.
+async function gathered(pc){
+  if(pc.iceGatheringState==='complete')return;
+  await new Promise(resolve=>{
+    const done=()=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve();};
+    const check=()=>{if(pc.iceGatheringState==='complete')done();};
+    const timer=setTimeout(done,2500);
+    pc.addEventListener('icegatheringstatechange',check);
+  });
+}
 
 export class Link {
   constructor({connected,received,ended,candidate},relay) {
     this.connected=connected;this.received=received;this.ended=ended;this.candidate=candidate;
     this.queue=[];this.chunks=[];this.size=0;this.closed=false;this.pendingIce=[];
-    const iceServers=[...defaultServers];
-    if (relay?.urls) iceServers.push(relay);
+    const iceServers=[...defaultServers,...(Array.isArray(relay)?relay:relay?.urls?[relay]:[])];
     this.pc=new RTCPeerConnection({iceServers,iceCandidatePoolSize:2});
-    this.pc.onicecandidate=e=>{if(e.candidate && !this.closed)this.candidate(e.candidate.toJSON());};
     this.pc.onconnectionstatechange=()=>{
       const s=this.pc.connectionState;
       if (s==='failed') this.fail('Connection lost.');
@@ -34,7 +38,7 @@ export class Link {
       }
       if (s==='connected') clearTimeout(this.disconnectTimer);
     };
-    this.connectTimer=setTimeout(()=>{if(this.channel?.readyState!=='open')this.fail('Could not reach your friend yet.');},30000);
+    this.connectTimer=setTimeout(()=>{if(this.channel?.readyState!=='open')this.fail('Could not reach your friend yet.');},25000);
   }
   bind(channel) {
     if (this.channel) {channel.close();return;}
@@ -75,16 +79,16 @@ export class Link {
     try {while(this.queue.length && this.channel.readyState==='open' && this.channel.bufferedAmount<262144)this.channel.send(this.queue.shift());}
     catch {this.fail('Connection lost.');}
   }
-  // Trickle setup: descriptions are sent at once and candidates follow through the signal channel.
+  // Descriptions carry every gathered candidate, so each attempt needs one message per side.
   async offer() {
     this.bind(this.pc.createDataChannel('tandem',{ordered:true}));
-    await this.pc.setLocalDescription(await this.pc.createOffer());
+    await this.pc.setLocalDescription(await this.pc.createOffer());await gathered(this.pc);
     return this.pc.localDescription.toJSON();
   }
   async answer(description) {
     this.pc.ondatachannel=e=>this.bind(e.channel);
     await this.pc.setRemoteDescription(description);await this.flushIce();
-    await this.pc.setLocalDescription(await this.pc.createAnswer());
+    await this.pc.setLocalDescription(await this.pc.createAnswer());await gathered(this.pc);
     return this.pc.localDescription.toJSON();
   }
   async accept(description) {await this.pc.setRemoteDescription(description);await this.flushIce();}
