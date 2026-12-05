@@ -2,6 +2,10 @@
 
 Tandem is a portable Windows x64 code editor for two people. Run the same Tandem.exe on each computer.
 
+## Download
+
+**[Download Tandem.exe](https://github.com/Sakurasprojects/tandem/releases/latest/download/Tandem.exe)** (Windows x64, portable — just double-click it). If Windows shows *Windows protected your PC*, click **More info → Run anyway**. Both people need their own copy.
+
 ## Code together
 
 1. On the host computer, choose **Open folder** and open the project.
