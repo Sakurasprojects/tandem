@@ -25,6 +25,9 @@ const toolList=[
     inputSchema:schema({path:text},['path']),annotations:{readOnlyHint:false,openWorldHint:false}}
 ];
 const keygen=()=>crypto.randomBytes(32).toString('hex');
+// 'any' is a manual connection: the user pastes a setup line into any AI app, which adds Tandem itself.
+const allIds=[...ids,'any'];
+const manual=id=>id==='any';
 class McpService{
   constructor({profile,bridgeFile,callEditor,onStatus}){
     this.profile=profile;this.bridgeFile=bridgeFile;this.callEditor=callEditor;this.onStatus=onStatus;
@@ -41,7 +44,7 @@ class McpService{
     try{
       const data=await readOptional(this.stateFile);
       const loaded=data===null?{}:JSON.parse(data);
-      for(const id of ids){const r=loaded[id];if(r && r.id===id && typeof r.key==='string' && typeof r.file==='string' && path.isAbsolute(r.file))this.records[id]=r;}
+      for(const id of allIds){const r=loaded[id];if(r && r.id===id && typeof r.key==='string' && (manual(id) || (typeof r.file==='string' && path.isAbsolute(r.file))))this.records[id]=r;}
       this.listener=listener;
     }catch{listener.close();throw Error('Tandem could not load its saved MCP settings.');}
     listener.on('error',()=>{});
@@ -50,6 +53,8 @@ class McpService{
     const data=await fs.readFile(this.bridgeFile);
     const digest=crypto.createHash('sha256').update(data).digest('hex').slice(0,16);
     const destination=path.join(this.profile,'mcp','TandemMcp-'+digest+'.exe');
+    const tools=path.join(this.profile,'mcp','tandem-tools.json'),list=JSON.stringify(toolList);
+    if(await readOptional(tools)!==list)await atomic(tools,list);
     try{if((await fs.readFile(destination)).equals(data))return destination;}catch(e){if(e.code!=='ENOENT')throw e;}
     await atomic(destination,data);
     return destination;
@@ -61,9 +66,10 @@ class McpService{
   list(){return this.exclusive(async()=>{
     await this.start();
     const out=[];
-    for(const id of ids){
+    for(const id of allIds){
       const record=this.records[id];let registered=false,problem='';
-      if(record){try{registered=await change(record,this.pipeName,true,true);}catch(e){problem=e.message;}}
+      if(record && manual(id))registered=true;
+      else if(record){try{registered=await change(record,this.pipeName,true,true);}catch(e){problem=e.message;}}
       out.push({id,enabled:!!record?.enabled,registered,problem,connections:[...this.connections.values()].filter(c=>c.id===id && c.initialized).length,
         version:record?.format==='oc2'?'2':record?.format==='oc1'?'1':'auto'});
     }
@@ -71,8 +77,13 @@ class McpService{
   });}
   set(id,enabled,version){
     return this.exclusive(async()=>{
-      if(!ids.includes(id)||typeof enabled!=='boolean'||!['auto','1','2'].includes(version||'auto'))throw Error('Unknown MCP preset.');
+      if(!allIds.includes(id)||typeof enabled!=='boolean'||!['auto','1','2'].includes(version||'auto'))throw Error('Unknown MCP preset.');
       await this.start();let r=this.records[id];
+      if(manual(id)){
+        if(enabled){this.records[id]={id,format:'manual',key:r?.key||keygen(),helper:await this.helper(),enabled:true};}
+        else if(r){delete this.records[id];for(const [socket,client] of this.connections)if(client.id===id)socket.destroy();}
+        await this.persist();return;
+      }
       if(enabled){
         if(!r){
           r={id,...await target(id,process.env,undefined,version),key:keygen(),helper:await this.helper(),enabled:false};
@@ -101,15 +112,26 @@ class McpService{
     return this.exclusive(async()=>{
       await this.start();
       const helper=await this.helper();let changed=false;
-      for(const id of ids){
+      for(const id of allIds){
         const r=this.records[id];
         if(!r?.enabled || r.helper===helper)continue;
+        if(manual(id)){r.helper=helper;changed=true;continue;}
         try{await change(r,this.pipeName,false);}catch{}
         const next={...r,helper};
         try{await change(next,this.pipeName,true);this.records[id]=next;changed=true;}catch{}
       }
       if(changed)await this.persist();
       return changed;
+    });
+  }
+  setup(){
+    return this.exclusive(async()=>{
+      await this.start();
+      let r=this.records.any;
+      const helper=await this.helper();
+      if(!r?.enabled){r={id:'any',format:'manual',key:r?.key||keygen(),helper,enabled:true};this.records.any=r;await this.persist();}
+      else if(r.helper!==helper){r.helper=helper;await this.persist();}
+      return {name:'tandem_editor',command:r.helper,args:[this.pipeName,'any'],env:{TANDEM_MCP_KEY:r.key}};
     });
   }
   authenticate(socket){
@@ -121,7 +143,7 @@ class McpService{
       if(partial.length>128){socket.destroy();return;}
       if(newline<0)return;
       socket.off('data',header);socket.pause();
-      const [id,key]=partial.split(' '),r=ids.includes(id)?this.records[id]:null;
+      const [id,key]=partial.split(' '),r=allIds.includes(id)?this.records[id]:null;
       if(!r?.enabled || typeof key!=='string' || key.length!==r.key.length || !crypto.timingSafeEqual(Buffer.from(key,'ascii'),Buffer.from(r.key,'ascii'))){socket.destroy();return;}
       socket.setTimeout(0);
       if(newline<chunk.length-1)socket.unshift(chunk.subarray(newline+1));
@@ -130,7 +152,7 @@ class McpService{
     socket.on('data',header);
   }
   async attach(socket,id){
-    const server=new Server({name:'tandem-editor',version:'1.5.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Find files with list_project_files, open them with open_file, and read a tab before editing it. Prefer replace_text for small edits and write_file for full rewrites. Edits stay unsaved until save_file or the user saves.'});
+    const server=new Server({name:'tandem-editor',version:'1.6.0'},{capabilities:{tools:{}},instructions:'Use Tandem tools to work in the live editor. Find files with list_project_files, open them with open_file, and read a tab before editing it. Prefer replace_text for small edits and write_file for full rewrites. Edits stay unsaved until save_file or the user saves.'});
     const client={id,initialized:false};this.connections.set(socket,client);
     server.oninitialized=()=>{client.initialized=true;this.onStatus();};
     server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:toolList}));

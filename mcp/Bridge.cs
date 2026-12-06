@@ -33,17 +33,9 @@ internal static class TandemBridge
         pipeName = args[0]; client = args[1];
         stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8);
         stdout.NewLine = "\n"; stdout.AutoFlush = true;
-        // Give Tandem time to start if the client launches first.
-        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
-        while (!Connect())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                Console.Error.WriteLine("Open Tandem, enable the connection, and reopen your AI client.");
-                return 1;
-            }
-            Thread.Sleep(500);
-        }
+        // Start even when Tandem is closed: the bridge answers the handshake itself and
+        // connects in the background as soon as Tandem opens.
+        Connect(500);
         var reader = new Thread(PipeLoop);
         reader.IsBackground = true;
         reader.Start();
@@ -59,12 +51,43 @@ internal static class TandemBridge
             if (!Send(line))
             {
                 Match id = IdRx.Match(line);
-                if (method != null && id.Success)
-                    WriteOut("{\"jsonrpc\":\"2.0\",\"id\":" + id.Groups[1].Value +
-                        ",\"error\":{\"code\":-32000,\"message\":\"Tandem is closed or restarting. Open Tandem and try again in a moment.\"}}");
+                if (method != null && id.Success) Offline(method, id.Groups[1].Value, line);
             }
         }
         return 0; // The client closed stdin.
+    }
+
+    const string ClosedText = "Tandem is closed. Ask the user to open Tandem, then try again.";
+    static readonly Regex VersionRx = new Regex("\"protocolVersion\"\\s*:\\s*\"([^\"]+)\"");
+
+    // Answers requests while Tandem is closed, so clients see a healthy server instead of a failure.
+    static void Offline(string method, string id, string line)
+    {
+        string head = "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":";
+        if (method == "initialize")
+        {
+            Match v = VersionRx.Match(line);
+            WriteOut(head + "{\"protocolVersion\":\"" + (v.Success ? v.Groups[1].Value : "2025-06-18") +
+                "\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tandem-editor\",\"version\":\"bridge\"}," +
+                "\"instructions\":\"Tools for the Tandem code editor. Tandem must be open for them to work.\"}}");
+        }
+        else if (method == "tools/list") WriteOut(head + "{\"tools\":" + CachedTools() + "}}");
+        else if (method == "tools/call") WriteOut(head + "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"" + ClosedText + "\"}]}}");
+        else if (method == "ping") WriteOut(head + "{}}");
+        else WriteOut("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":-32000,\"message\":\"" + ClosedText + "\"}}");
+    }
+
+    // Tandem writes its tool list next to the bridge; fall back to an empty list if it is missing.
+    static string CachedTools()
+    {
+        try
+        {
+            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tandem-tools.json");
+            string json = File.ReadAllText(file, Utf8).Trim();
+            if (json.StartsWith("[") && json.EndsWith("]")) return json;
+        }
+        catch { }
+        return "[]";
     }
 
     static void WriteOut(string line)
@@ -92,13 +115,13 @@ internal static class TandemBridge
     }
 
     // Connects and authenticates once. On a reconnect, replays initialize before anything else is sent.
-    static bool Connect()
+    static bool Connect(int timeout = 2000)
     {
         NamedPipeClientStream p = null;
         try
         {
             p = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-            p.Connect(2000);
+            p.Connect(timeout);
             byte[] header = Encoding.ASCII.GetBytes(client + " " + key + "\n");
             p.Write(header, 0, header.Length);
             p.Flush();

@@ -90,7 +90,7 @@ app.whenReady().then(async () => {
       message:dirty?'Close with unsaved edits?':'End this live session?',detail:dirty?'Unsaved edits will be lost on this computer.':'Your friend will be disconnected.'})===0) e.preventDefault();
   });
   const commands = {
-    mcpList:()=>mcp.list(),mcpSet:(id,enabled,version)=>mcp.set(id,enabled,version),
+    mcpList:()=>mcp.list(),mcpSetup:()=>mcp.setup(),mcpSet:(id,enabled,version)=>mcp.set(id,enabled,version),
     mcpReply:(id,ok,value)=>{
       const job=requests.get(id);if(!job)return;
       clearTimeout(job.timer);requests.delete(id);

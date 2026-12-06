@@ -34,6 +34,12 @@ The free ntfy.sh service allows 250 messages per day per internet address. Tande
 
 As a session guest you, or your AI tools, can create and save files: the host's Tandem asks once per session whether to allow it, then creates or saves the file on the host computer.
 
+## AI tools (MCP)
+
+On first launch Tandem adds itself to OpenCode, Codex, Claude Code and Claude Desktop if they are installed; manage them under **Settings → MCP connections**. For any other AI app, CLI or desktop, open Settings, press **Copy setup line**, and paste it to that AI: it adds Tandem's MCP server to its own configuration. The line contains a private key for your Tandem, so only send it to your own AI apps; turning off **Any other AI app** revokes it.
+
+AI apps can list, open, create, edit and save files. If Tandem is closed, they still start normally and get a "Tandem is closed" message until you open it.
+
 ## Editing
 
 Use **Ctrl+P** to find a project file, **Ctrl+F** to search the current file, and **Ctrl+N** to create a file. The editor supports UTF-8 text files up to 2 MB and preserves an existing UTF-8 BOM and Windows line endings. The explorer skips hidden folders, common dependency and build folders, and binary files. Refresh the explorer after adding files outside Tandem. If another program changes a file before you save, Tandem lets you save a separate copy.

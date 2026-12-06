@@ -553,7 +553,7 @@ window.addEventListener('focus',()=>checkClipboard());
 bind('explorerBtn',()=>{$('sidebar').hidden=!$('sidebar').hidden;$('explorerBtn').classList.toggle('selected',!$('sidebar').hidden);});
 bind('quickBtn',quick);bind('sessionBtn',collaborate);bind('peopleBtn',collaborate);
 bind('settingsBtn',settingsPanel({api,modal,icon,esc,message,$}));
-const clientNames={codex:'Codex',opencode:'OpenCode',claude:'Claude Code',desktop:'Claude Desktop'};
+const clientNames={codex:'Codex',opencode:'OpenCode',claude:'Claude Code',desktop:'Claude Desktop',any:'An AI app'};
 const revisionOf=doc=>doc.bufferId+'-'+doc.editCount;
 function checkText(value){if(value.includes('\0') || new TextEncoder().encode(value).length>2*1024*1024)throw Error('The result must be a UTF-8 text file of 2 MB or smaller.');}
 function setAll(doc,value){
